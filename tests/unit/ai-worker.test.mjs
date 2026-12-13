@@ -1,7 +1,7 @@
 // T2: authored WAVs and a fixture model boundary. The actual worker handles
 // validation, queue ownership and result messages without loading weights.
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
+import { register } from 'node:module';
 import test from 'node:test';
 import { emptyMeeting, LIMITS, MODELS } from '../../src/core.mjs';
 import { encodeWav } from '../../src/wav.mjs';
@@ -12,6 +12,17 @@ const modelModule = 'data:text/javascript,' + encodeURIComponent(`
   export const env = { backends: { onnx: { wasm: {} } } };
   export const pipeline = (...args) => globalThis[Symbol.for('minuta.test.model-loader')](...args);
 `);
+const workerUrl = new URL('../../src/ai.worker.mjs', import.meta.url);
+const workerPrefix = `${workerUrl.href}?worker=`;
+const loaderModule = 'data:text/javascript,' + encodeURIComponent(`
+  export async function resolve(specifier, context, nextResolve) {
+    if (specifier === '@huggingface/transformers' && context.parentURL?.startsWith(${JSON.stringify(workerPrefix)})) {
+      return { url: ${JSON.stringify(modelModule)}, shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  }
+`);
+register(loaderModule, import.meta.url);
 
 async function worker(t, initialize = async () => async () => ({ text: ' Texto de prueba. ' })) {
   const calls = [], messages = [];
@@ -24,16 +35,7 @@ async function worker(t, initialize = async () => async () => ({ text: ' Texto d
   globalThis.self = {};
   globalThis.postMessage = message => messages.push(message);
   globalThis[key] = (...args) => { calls.push(args); return initialize(...args); };
-  const moduleUrl = new URL(`../../src/ai.worker.mjs?worker=${fixtureNumber++}`, import.meta.url).href;
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier === '@huggingface/transformers' && context.parentURL === moduleUrl) {
-        return next(modelModule, context);
-      }
-      return next(specifier, context);
-    },
-  });
-  try { await import(moduleUrl); } finally { hooks.deregister(); }
+  await import(`${workerPrefix}${fixtureNumber++}`);
   const meeting = { ...emptyMeeting('authored-1', '2026-12-01T10:00:00.000Z'),
     notes: 'Decisión: enviar la versión revisada el viernes.' };
   return {
